@@ -407,27 +407,24 @@
 
 // ─── CONFIG ───────────────────────────────────────────────────────────────────
 const VAR_META = {
-  windspeed_10m: {
-    label: 'Wind Speed', unit: 'km/h',
-    hex: '#4fc3f7', rgba: a => `rgba(79,195,247,${a})`
-  },
-  temperature_2m: {
-    label: 'Temperature', unit: '°C',
-    hex: '#ff7043', rgba: a => `rgba(255,112,67,${a})`
-  },
-  shortwave_radiation: {
-    label: 'Solar Irradiance', unit: 'W/m²',
-    hex: '#ffd54f', rgba: a => `rgba(255,213,79,${a})`
-  },
-  cloudcover: {
-    label: 'Cloud Cover', unit: '%',
-    hex: '#90a4ae', rgba: a => `rgba(144,164,174,${a})`
-  }
+  windspeed_10m:       { label: 'Wind Speed',      unit: 'km/h' },
+  temperature_2m:      { label: 'Temperature',     unit: '°C'   },
+  shortwave_radiation: { label: 'Solar Irradiance', unit: 'W/m²' },
+  cloudcover:          { label: 'Cloud Cover',     unit: '%'    }
 };
+
+// Weather models — each gets its own line colour in the chart
+const MODELS = [
+  { id: 'ecmwf_ifs025',                    label: 'ECMWF',         hex: '#4fc3f7', rgba: a => `rgba(79,195,247,${a})`  },
+  { id: 'meteofrance_arpege_world',         label: 'Météo-France',  hex: '#ef5350', rgba: a => `rgba(239,83,80,${a})`   },
+  { id: 'gfs_global',                       label: 'GFS',           hex: '#66bb6a', rgba: a => `rgba(102,187,106,${a})` },
+  { id: 'ukmo_global_deterministic_10km',   label: 'UK Met Office', hex: '#ce93d8', rgba: a => `rgba(206,147,216,${a})` },
+];
 
 // ─── STATE ────────────────────────────────────────────────────────────────────
 let leafletMap, leafletMarker, chart;
 let weatherData = null;
+let nightMask = null;
 let currentVar = 'windspeed_10m';
 let hintDismissed = false;
 
@@ -482,6 +479,12 @@ async function onMapClick({ latlng }) {
     ]);
 
     weatherData = wx;
+    // daily keys are model-suffixed when models= is used
+    const srKey = `sunrise_${MODELS[0].id}`;
+    const ssKey = `sunset_${MODELS[0].id}`;
+    nightMask = wx.daily?.[srKey]
+      ? buildNightMask(wx.hourly.time, wx.daily[srKey], wx.daily[ssKey])
+      : null;
     document.getElementById('loc-name').textContent = place;
     updateCurrentStats(wx);
     renderChart();
@@ -518,6 +521,8 @@ async function fetchWeather(lat, lng) {
     latitude: lat,
     longitude: lng,
     hourly: 'windspeed_10m,temperature_2m,shortwave_radiation,cloudcover',
+    daily: 'sunrise,sunset',
+    models: MODELS.map(m => m.id).join(','),
     forecast_days: 7,
     timezone: 'auto'
   });
@@ -546,20 +551,91 @@ async function reverseGeocode(lat, lng) {
 
 // ─── CURRENT STATS ────────────────────────────────────────────────────────────
 function updateCurrentStats(wx) {
-  // Find the hour index closest to now
-  const nowStr = new Date().toISOString().slice(0, 13); // "2026-02-28T14"
+  const nowStr = new Date().toISOString().slice(0, 13);
   const times = wx.hourly.time;
   let idx = 0;
   for (let i = 0; i < times.length; i++) {
     if (times[i].slice(0, 13) >= nowStr) { idx = i; break; }
   }
 
-  const h = wx.hourly;
-  document.getElementById('s-wind').textContent  = `${h.windspeed_10m[idx].toFixed(1)} km/h`;
-  document.getElementById('s-temp').textContent  = `${h.temperature_2m[idx].toFixed(1)} °C`;
-  document.getElementById('s-solar').textContent = `${h.shortwave_radiation[idx].toFixed(0)} W/m²`;
-  document.getElementById('s-cloud').textContent = `${h.cloudcover[idx].toFixed(0)} %`;
+  // Use the first model that has a non-null value at this hour
+  function firstVal(varName) {
+    for (const m of MODELS) {
+      const arr = wx.hourly[`${varName}_${m.id}`];
+      if (Array.isArray(arr) && arr[idx] != null) return arr[idx];
+    }
+    return null;
+  }
+
+  const wind  = firstVal('windspeed_10m');
+  const temp  = firstVal('temperature_2m');
+  const solar = firstVal('shortwave_radiation');
+  const cloud = firstVal('cloudcover');
+
+  document.getElementById('s-wind').textContent  = wind  != null ? `${wind.toFixed(1)} km/h`  : '–';
+  document.getElementById('s-temp').textContent  = temp  != null ? `${temp.toFixed(1)} °C`    : '–';
+  document.getElementById('s-solar').textContent = solar != null ? `${solar.toFixed(0)} W/m²` : '–';
+  document.getElementById('s-cloud').textContent = cloud != null ? `${cloud.toFixed(0)} %`    : '–';
 }
+
+// ─── NIGHT MASK ───────────────────────────────────────────────────────────────
+// Returns bool[] — true = night — one entry per hourly data point.
+// Open-Meteo times and daily sunrise/sunset are in the same local timezone.
+function buildNightMask(times, sunriseTimes, sunsetTimes) {
+  const dayMap = {};
+  for (let i = 0; i < sunriseTimes.length; i++) {
+    const date = sunriseTimes[i].slice(0, 10); // "2026-02-28"
+    dayMap[date] = { sunrise: sunriseTimes[i], sunset: sunsetTimes[i] };
+  }
+  return times.map(t => {
+    const day = dayMap[t.slice(0, 10)];
+    if (!day) return false;
+    return t < day.sunrise || t > day.sunset;
+  });
+}
+
+// ─── DAY/NIGHT PLUGIN ─────────────────────────────────────────────────────────
+const dayNightPlugin = {
+  id: 'dayNight',
+  beforeDraw(chart) {
+    if (!nightMask || nightMask.length < 2) return;
+
+    const { ctx, chartArea, scales } = chart;
+    const xScale = scales.x;
+    const { top, bottom } = chartArea;
+
+    // Pixel width of one data step — used to extend each band by half a step
+    // so bands butt up against each other with no gaps.
+    const halfStep = (xScale.getPixelForValue(1) - xScale.getPixelForValue(0)) / 2;
+
+    ctx.save();
+    // Clip to chart area so shading never bleeds into the axes
+    ctx.beginPath();
+    ctx.rect(chartArea.left, top, chartArea.right - chartArea.left, bottom - top);
+    ctx.clip();
+
+    ctx.fillStyle = 'rgba(5, 5, 35, 0.42)';
+
+    let inNight = false;
+    let segStart = 0;
+
+    for (let i = 0; i <= nightMask.length; i++) {
+      const isNight = i < nightMask.length ? nightMask[i] : false;
+
+      if (!inNight && isNight) {
+        inNight = true;
+        segStart = i;
+      } else if (inNight && !isNight) {
+        inNight = false;
+        const x1 = Math.max(chartArea.left,  xScale.getPixelForValue(segStart) - halfStep);
+        const x2 = Math.min(chartArea.right, xScale.getPixelForValue(i - 1)   + halfStep);
+        ctx.fillRect(x1, top, x2 - x1, bottom - top);
+      }
+    }
+
+    ctx.restore();
+  }
+};
 
 // ─── CHART ────────────────────────────────────────────────────────────────────
 function renderChart() {
@@ -567,63 +643,86 @@ function renderChart() {
 
   const meta   = VAR_META[currentVar];
   const times  = weatherData.hourly.time;
-  const values = weatherData.hourly[currentVar];
-
-  // Sample every 3 h to reduce clutter (7d × 8 pts/day = 56 pts)
-  const step = 3;
-  const sTimes  = times.filter((_, i) => i % step === 0);
-  const sValues = values.filter((_, i) => i % step === 0);
-
-  const labels = sTimes.map(formatTimeStr);
+  const labels = times.map(formatTimeStr);
 
   const canvas = document.getElementById('forecast-chart');
-  const ctx = canvas.getContext('2d');
+  const ctx    = canvas.getContext('2d');
+  const canvasH = canvas.offsetHeight || 160;
 
-  // Gradient fill — recreated each render so sizing is correct
-  const h = canvas.offsetHeight || 160;
-  const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0,   meta.rgba(.5));
-  grad.addColorStop(.65, meta.rgba(.1));
-  grad.addColorStop(1,   meta.rgba(0));
+  // Pass 1 — collect models that have at least one non-null value
+  const available = MODELS.map(model => {
+    const key    = `${currentVar}_${model.id}`;
+    const values = weatherData.hourly[key];
+    if (!Array.isArray(values) || !values.some(v => v != null)) return null;
+    return { model, values };
+  }).filter(Boolean);
+
+  // Pass 2 — build Chart.js datasets; gradient fill on the first visible series only
+  const datasets = available.map(({ model, values }, i) => {
+    let bg = 'transparent';
+    if (i === 0) {
+      const g = ctx.createLinearGradient(0, 0, 0, canvasH);
+      g.addColorStop(0,   model.rgba(.28));
+      g.addColorStop(.7,  model.rgba(.05));
+      g.addColorStop(1,   model.rgba(0));
+      bg = g;
+    }
+    return {
+      label: model.label,
+      data: values,
+      borderColor: model.hex,
+      backgroundColor: bg,
+      borderWidth: 1.8,
+      pointRadius: 0,
+      pointHoverRadius: 4,
+      pointHoverBackgroundColor: model.hex,
+      pointHoverBorderColor: '#fff',
+      pointHoverBorderWidth: 2,
+      tension: .4,
+      fill: i === 0,
+      spanGaps: true,
+    };
+  });
 
   if (chart) chart.destroy();
 
   chart = new Chart(ctx, {
     type: 'line',
-    data: {
-      labels,
-      datasets: [{
-        label: `${meta.label} (${meta.unit})`,
-        data: sValues,
-        borderColor: meta.hex,
-        backgroundColor: grad,
-        borderWidth: 2,
-        pointRadius: 0,
-        pointHoverRadius: 5,
-        pointHoverBackgroundColor: meta.hex,
-        pointHoverBorderColor: '#fff',
-        pointHoverBorderWidth: 2,
-        tension: .4,
-        fill: true
-      }]
-    },
+    plugins: [dayNightPlugin],
+    data: { labels, datasets },
     options: {
       responsive: true,
       maintainAspectRatio: false,
       interaction: { mode: 'index', intersect: false },
       plugins: {
-        legend: { display: false },
+        legend: {
+          display: true,
+          position: 'top',
+          align: 'end',
+          labels: {
+            color: '#7a8aaa',
+            font: { size: 10 },
+            padding: 14,
+            boxWidth: 22,
+            boxHeight: 2,
+            usePointStyle: true,
+            pointStyle: 'line',
+          }
+        },
         tooltip: {
           backgroundColor: 'rgba(10,10,26,.96)',
-          borderColor: meta.hex,
-          borderWidth: 1,
-          titleColor: meta.hex,
+          borderWidth: 0,
+          titleColor: '#8a9ab5',
           titleFont: { size: 11, weight: '600' },
           bodyColor: '#cdd4e0',
           padding: 10,
           cornerRadius: 8,
           callbacks: {
-            label: ({ parsed }) => `  ${parsed.y.toFixed(1)} ${meta.unit}`
+            labelColor: ctx => ({ borderColor: ctx.dataset.borderColor, backgroundColor: ctx.dataset.borderColor }),
+            label: ctx => {
+              const v = ctx.parsed.y;
+              return `  ${ctx.dataset.label}: ${v != null ? v.toFixed(1) : '–'} ${meta.unit}`;
+            }
           }
         }
       },
@@ -631,22 +730,12 @@ function renderChart() {
         x: {
           grid: { color: 'rgba(255,255,255,.04)' },
           border: { color: 'rgba(255,255,255,.06)' },
-          ticks: {
-            color: '#4a5a72',
-            maxTicksLimit: 10,
-            maxRotation: 0,
-            autoSkip: true,
-            font: { size: 10 }
-          }
+          ticks: { color: '#4a5a72', maxTicksLimit: 10, maxRotation: 0, autoSkip: true, font: { size: 10 } }
         },
         y: {
           grid: { color: 'rgba(255,255,255,.04)' },
           border: { color: 'rgba(255,255,255,.06)' },
-          ticks: {
-            color: '#5a6a82',
-            font: { size: 10 },
-            callback: v => `${v} ${meta.unit}`
-          }
+          ticks: { color: '#5a6a82', font: { size: 10 }, callback: v => `${v} ${meta.unit}` }
         }
       },
       animation: { duration: 550, easing: 'easeInOutCubic' }
