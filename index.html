@@ -1,0 +1,701 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WindyMap — Weather Forecast</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    /* ─── VARIABLES ─────────────────────────────────── */
+    :root {
+      --bg:        #0d0d1a;
+      --panel:     rgba(11, 11, 28, 0.93);
+      --border:    rgba(79, 195, 247, 0.18);
+      --accent:    #4fc3f7;
+      --text:      #dde4f0;
+      --muted:     #6a7a99;
+      --wind:      #4fc3f7;
+      --temp:      #ff7043;
+      --solar:     #ffd54f;
+      --cloud:     #90a4ae;
+    }
+
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html, body {
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      color: var(--text);
+    }
+
+    /* ─── MAP ───────────────────────────────────────── */
+    #map { position: absolute; inset: 0; z-index: 1; }
+
+    /* Leaflet overrides for dark theme */
+    .leaflet-control-zoom a {
+      background: rgba(13,13,30,.92) !important;
+      color: var(--text) !important;
+      border-color: var(--border) !important;
+    }
+    .leaflet-control-zoom a:hover {
+      background: rgba(79,195,247,.18) !important;
+      color: var(--accent) !important;
+    }
+    .leaflet-control-attribution {
+      background: rgba(13,13,30,.75) !important;
+      color: var(--muted) !important;
+      font-size: .65rem !important;
+    }
+    .leaflet-control-attribution a { color: var(--accent) !important; }
+
+    /* ─── HEADER ────────────────────────────────────── */
+    #header {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      z-index: 500;
+      padding: 14px 20px;
+      background: linear-gradient(180deg, rgba(13,13,26,.94) 0%, transparent 100%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      pointer-events: none;
+    }
+    #logo {
+      font-size: 1.15rem;
+      font-weight: 800;
+      letter-spacing: .4px;
+      color: var(--accent);
+    }
+    #logo span { color: var(--text); font-weight: 300; }
+    #tagline {
+      font-size: .72rem;
+      color: var(--muted);
+      letter-spacing: .5px;
+      margin-top: 2px;
+    }
+
+    /* ─── INFO PANEL ────────────────────────────────── */
+    #info-panel {
+      position: absolute;
+      top: 58px; left: 16px;
+      z-index: 500;
+      background: var(--panel);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      min-width: 218px;
+      opacity: 0;
+      transform: translateY(-8px);
+      transition: opacity .3s ease, transform .3s ease;
+      pointer-events: none;
+    }
+    #info-panel.show {
+      opacity: 1;
+      transform: translateY(0);
+      pointer-events: auto;
+    }
+    #loc-name {
+      font-size: .9rem;
+      font-weight: 700;
+      color: var(--accent);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 195px;
+      margin-bottom: 2px;
+    }
+    #loc-coords {
+      font-size: .7rem;
+      color: var(--muted);
+      font-family: 'Courier New', monospace;
+      margin-bottom: 10px;
+    }
+    .divider { height: 1px; background: var(--border); margin: 8px 0; }
+    #current-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .stat { display: flex; flex-direction: column; gap: 2px; }
+    .stat-label { font-size: .62rem; text-transform: uppercase; letter-spacing: .7px; color: var(--muted); }
+    .stat-value { font-size: .88rem; font-weight: 700; }
+    .stat-value.wind  { color: var(--wind);  }
+    .stat-value.temp  { color: var(--temp);  }
+    .stat-value.solar { color: var(--solar); }
+    .stat-value.cloud { color: var(--cloud); }
+
+    /* ─── LOADING ───────────────────────────────────── */
+    #loading {
+      position: absolute;
+      inset: 0;
+      z-index: 800;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      background: rgba(13,13,26,.55);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .25s;
+    }
+    #loading.show { opacity: 1; pointer-events: auto; }
+
+    .ring {
+      width: 52px; height: 52px;
+      border-radius: 50%;
+      border: 3px solid rgba(79,195,247,.12);
+      border-top-color: var(--accent);
+      animation: spin .85s linear infinite;
+    }
+    .ring-inner {
+      position: absolute;
+      top: 8px; left: 8px;
+      width: 36px; height: 36px;
+      border-radius: 50%;
+      border: 2px solid rgba(79,195,247,.06);
+      border-bottom-color: rgba(79,195,247,.5);
+      animation: spin 1.3s linear infinite reverse;
+    }
+    .ring-wrap { position: relative; width: 52px; height: 52px; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .loading-text { font-size: .82rem; color: var(--accent); letter-spacing: .6px; }
+
+    /* ─── HINT ──────────────────────────────────────── */
+    #hint {
+      position: absolute;
+      bottom: 30px; left: 50%;
+      transform: translateX(-50%);
+      z-index: 500;
+      background: var(--panel);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      border-radius: 30px;
+      padding: 9px 22px;
+      font-size: .8rem;
+      color: var(--muted);
+      white-space: nowrap;
+      pointer-events: none;
+      transition: opacity .5s ease, transform .5s ease;
+    }
+    #hint::before {
+      content: '◎  ';
+      color: var(--accent);
+      animation: blink 1.8s ease-in-out infinite;
+    }
+    @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+    #hint.hide { opacity: 0; transform: translateX(-50%) translateY(12px); }
+
+    /* ─── CHART PANEL ───────────────────────────────── */
+    #chart-panel {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      z-index: 600;
+      background: var(--panel);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border-top: 1px solid var(--border);
+      border-radius: 18px 18px 0 0;
+      transform: translateY(100%);
+      transition: transform .45s cubic-bezier(.4, 0, .2, 1);
+      max-height: 45vh;
+      display: flex;
+      flex-direction: column;
+    }
+    #chart-panel.show { transform: translateY(0); }
+
+    /* drag handle */
+    #panel-handle {
+      display: flex; justify-content: center;
+      padding: 10px 0 4px;
+      cursor: ns-resize;
+      flex-shrink: 0;
+    }
+    #panel-handle::after {
+      content: '';
+      width: 38px; height: 4px;
+      background: var(--border);
+      border-radius: 2px;
+    }
+
+    #chart-toolbar {
+      display: flex;
+      align-items: center;
+      padding: 0 16px 10px;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    #chart-title-bar {
+      font-size: .75rem;
+      font-weight: 700;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .9px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    #var-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      flex: 1;
+      justify-content: center;
+    }
+
+    .tab {
+      padding: 4px 14px;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted);
+      font-size: .72rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all .2s;
+      white-space: nowrap;
+      letter-spacing: .3px;
+    }
+    .tab:hover { color: var(--text); border-color: rgba(79,195,247,.45); }
+    .tab.active.wind  { background: rgba(79,195,247,.15);  border-color: var(--wind);  color: var(--wind);  }
+    .tab.active.temp  { background: rgba(255,112,67,.15);  border-color: var(--temp);  color: var(--temp);  }
+    .tab.active.solar { background: rgba(255,213,79,.15);  border-color: var(--solar); color: var(--solar); }
+    .tab.active.cloud { background: rgba(144,164,174,.15); border-color: var(--cloud); color: var(--cloud); }
+
+    #btn-close {
+      background: none;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--muted);
+      width: 28px; height: 28px;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer;
+      transition: all .2s;
+      flex-shrink: 0;
+      font-size: .85rem;
+    }
+    #btn-close:hover { color: var(--text); border-color: rgba(255,255,255,.3); }
+
+    #chart-wrap {
+      flex: 1;
+      min-height: 0;
+      padding: 0 16px 14px;
+      position: relative;
+    }
+    #forecast-chart { width: 100% !important; height: 100% !important; }
+
+    /* ─── MARKER ────────────────────────────────────── */
+    .dot-marker { position: relative; width: 26px; height: 26px; }
+    .dot-core {
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid #fff;
+      box-shadow: 0 0 10px var(--accent), 0 0 4px rgba(79,195,247,.8);
+    }
+    .dot-ring {
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 26px; height: 26px;
+      border-radius: 50%;
+      border: 2px solid rgba(79,195,247,.55);
+      animation: pulse 2s ease-out infinite;
+    }
+    .dot-ring2 {
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 26px; height: 26px;
+      border-radius: 50%;
+      border: 2px solid rgba(79,195,247,.3);
+      animation: pulse 2s ease-out .7s infinite;
+    }
+    @keyframes pulse {
+      0%   { transform: translate(-50%,-50%) scale(.6); opacity: 1; }
+      100% { transform: translate(-50%,-50%) scale(2.4); opacity: 0; }
+    }
+
+    /* ─── RESPONSIVE ────────────────────────────────── */
+    @media (max-width: 580px) {
+      #info-panel { min-width: 180px; }
+      #chart-panel { max-height: 55vh; }
+      .tab { font-size: .68rem; padding: 4px 10px; }
+      #chart-title-bar { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+<!-- Header -->
+<header id="header">
+  <div>
+    <div id="logo">Windy<span>Map</span></div>
+    <div id="tagline">7-Day Hourly Forecast</div>
+  </div>
+</header>
+
+<!-- Map -->
+<div id="map"></div>
+
+<!-- Info Panel -->
+<div id="info-panel">
+  <div id="loc-name">–</div>
+  <div id="loc-coords">–° N  –° E</div>
+  <div class="divider"></div>
+  <div id="current-stats">
+    <div class="stat">
+      <span class="stat-label">🌬 Wind</span>
+      <span class="stat-value wind" id="s-wind">–</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">🌡 Temp</span>
+      <span class="stat-value temp" id="s-temp">–</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">☀ Solar</span>
+      <span class="stat-value solar" id="s-solar">–</span>
+    </div>
+    <div class="stat">
+      <span class="stat-label">☁ Cloud</span>
+      <span class="stat-value cloud" id="s-cloud">–</span>
+    </div>
+  </div>
+</div>
+
+<!-- Loading Overlay -->
+<div id="loading">
+  <div class="ring-wrap">
+    <div class="ring"></div>
+    <div class="ring-inner"></div>
+  </div>
+  <div class="loading-text">Fetching forecast…</div>
+</div>
+
+<!-- Click hint -->
+<div id="hint">Click anywhere on the map to get the weather forecast</div>
+
+<!-- Chart Panel -->
+<div id="chart-panel">
+  <div id="panel-handle" title="Toggle panel"></div>
+  <div id="chart-toolbar">
+    <div id="chart-title-bar">7-Day Forecast</div>
+    <div id="var-tabs">
+      <button class="tab wind  active" data-var="windspeed_10m">Wind</button>
+      <button class="tab temp"         data-var="temperature_2m">Temp</button>
+      <button class="tab solar"        data-var="shortwave_radiation">Solar</button>
+      <button class="tab cloud"        data-var="cloudcover">Cloud</button>
+    </div>
+    <button id="btn-close" title="Close">✕</button>
+  </div>
+  <div id="chart-wrap">
+    <canvas id="forecast-chart"></canvas>
+  </div>
+</div>
+
+<!-- Libraries -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+
+<script>
+'use strict';
+
+// ─── CONFIG ───────────────────────────────────────────────────────────────────
+const VAR_META = {
+  windspeed_10m: {
+    label: 'Wind Speed', unit: 'km/h',
+    hex: '#4fc3f7', rgba: a => `rgba(79,195,247,${a})`
+  },
+  temperature_2m: {
+    label: 'Temperature', unit: '°C',
+    hex: '#ff7043', rgba: a => `rgba(255,112,67,${a})`
+  },
+  shortwave_radiation: {
+    label: 'Solar Irradiance', unit: 'W/m²',
+    hex: '#ffd54f', rgba: a => `rgba(255,213,79,${a})`
+  },
+  cloudcover: {
+    label: 'Cloud Cover', unit: '%',
+    hex: '#90a4ae', rgba: a => `rgba(144,164,174,${a})`
+  }
+};
+
+// ─── STATE ────────────────────────────────────────────────────────────────────
+let leafletMap, leafletMarker, chart;
+let weatherData = null;
+let currentVar = 'windspeed_10m';
+let hintDismissed = false;
+
+// ─── MAP INIT ─────────────────────────────────────────────────────────────────
+function initMap() {
+  leafletMap = L.map('map', {
+    center: [25, 12],
+    zoom: 3,
+    zoomControl: false
+  });
+
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; <a href="https://openstreetmap.org">OpenStreetMap</a> &copy; <a href="https://carto.com">CARTO</a>',
+    subdomains: 'abcd',
+    maxZoom: 20
+  }).addTo(leafletMap);
+
+  L.control.zoom({ position: 'bottomright' }).addTo(leafletMap);
+
+  leafletMap.on('click', onMapClick);
+}
+
+// ─── MAP CLICK ────────────────────────────────────────────────────────────────
+async function onMapClick({ latlng }) {
+  const { lat, lng } = latlng;
+
+  placeMarker(lat, lng);
+
+  // Update panel immediately with coords
+  document.getElementById('loc-name').textContent = 'Loading…';
+  document.getElementById('loc-coords').textContent =
+    `${fmtCoord(lat, 'N', 'S')}   ${fmtCoord(lng, 'E', 'W')}`;
+  document.getElementById('info-panel').classList.add('show');
+
+  // Clear old stats
+  ['s-wind','s-temp','s-solar','s-cloud'].forEach(id => {
+    document.getElementById(id).textContent = '–';
+  });
+
+  // Dismiss hint
+  if (!hintDismissed) {
+    hintDismissed = true;
+    document.getElementById('hint').classList.add('hide');
+  }
+
+  setLoading(true);
+
+  try {
+    const [wx, place] = await Promise.all([
+      fetchWeather(lat, lng),
+      reverseGeocode(lat, lng)
+    ]);
+
+    weatherData = wx;
+    document.getElementById('loc-name').textContent = place;
+    updateCurrentStats(wx);
+    renderChart();
+    document.getElementById('chart-panel').classList.add('show');
+  } catch (err) {
+    console.error(err);
+    document.getElementById('loc-name').textContent = 'Error — please retry';
+  } finally {
+    setLoading(false);
+  }
+}
+
+// ─── MARKER ───────────────────────────────────────────────────────────────────
+function placeMarker(lat, lng) {
+  if (leafletMarker) leafletMap.removeLayer(leafletMarker);
+
+  const icon = L.divIcon({
+    className: '',
+    html: `<div class="dot-marker">
+             <div class="dot-ring"></div>
+             <div class="dot-ring2"></div>
+             <div class="dot-core"></div>
+           </div>`,
+    iconSize: [26, 26],
+    iconAnchor: [13, 13]
+  });
+
+  leafletMarker = L.marker([lat, lng], { icon }).addTo(leafletMap);
+}
+
+// ─── WEATHER API ──────────────────────────────────────────────────────────────
+async function fetchWeather(lat, lng) {
+  const params = new URLSearchParams({
+    latitude: lat,
+    longitude: lng,
+    hourly: 'windspeed_10m,temperature_2m,shortwave_radiation,cloudcover',
+    forecast_days: 7,
+    timezone: 'auto'
+  });
+  const res = await fetch(`https://api.open-meteo.com/v1/forecast?${params}`);
+  if (!res.ok) throw new Error(`Weather API error ${res.status}`);
+  return res.json();
+}
+
+// ─── REVERSE GEOCODE ──────────────────────────────────────────────────────────
+async function reverseGeocode(lat, lng) {
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lng}&format=json`,
+      { headers: { 'Accept-Language': 'en-US,en' } }
+    );
+    const d = await res.json();
+    const a = d.address || {};
+    return (
+      a.city || a.town || a.village || a.municipality ||
+      a.county || a.state || a.country || 'Unknown Location'
+    );
+  } catch {
+    return 'Unknown Location';
+  }
+}
+
+// ─── CURRENT STATS ────────────────────────────────────────────────────────────
+function updateCurrentStats(wx) {
+  // Find the hour index closest to now
+  const nowStr = new Date().toISOString().slice(0, 13); // "2026-02-28T14"
+  const times = wx.hourly.time;
+  let idx = 0;
+  for (let i = 0; i < times.length; i++) {
+    if (times[i].slice(0, 13) >= nowStr) { idx = i; break; }
+  }
+
+  const h = wx.hourly;
+  document.getElementById('s-wind').textContent  = `${h.windspeed_10m[idx].toFixed(1)} km/h`;
+  document.getElementById('s-temp').textContent  = `${h.temperature_2m[idx].toFixed(1)} °C`;
+  document.getElementById('s-solar').textContent = `${h.shortwave_radiation[idx].toFixed(0)} W/m²`;
+  document.getElementById('s-cloud').textContent = `${h.cloudcover[idx].toFixed(0)} %`;
+}
+
+// ─── CHART ────────────────────────────────────────────────────────────────────
+function renderChart() {
+  if (!weatherData) return;
+
+  const meta   = VAR_META[currentVar];
+  const times  = weatherData.hourly.time;
+  const values = weatherData.hourly[currentVar];
+
+  // Sample every 3 h to reduce clutter (7d × 8 pts/day = 56 pts)
+  const step = 3;
+  const sTimes  = times.filter((_, i) => i % step === 0);
+  const sValues = values.filter((_, i) => i % step === 0);
+
+  const labels = sTimes.map(formatTimeStr);
+
+  const canvas = document.getElementById('forecast-chart');
+  const ctx = canvas.getContext('2d');
+
+  // Gradient fill — recreated each render so sizing is correct
+  const h = canvas.offsetHeight || 160;
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0,   meta.rgba(.5));
+  grad.addColorStop(.65, meta.rgba(.1));
+  grad.addColorStop(1,   meta.rgba(0));
+
+  if (chart) chart.destroy();
+
+  chart = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [{
+        label: `${meta.label} (${meta.unit})`,
+        data: sValues,
+        borderColor: meta.hex,
+        backgroundColor: grad,
+        borderWidth: 2,
+        pointRadius: 0,
+        pointHoverRadius: 5,
+        pointHoverBackgroundColor: meta.hex,
+        pointHoverBorderColor: '#fff',
+        pointHoverBorderWidth: 2,
+        tension: .4,
+        fill: true
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: 'rgba(10,10,26,.96)',
+          borderColor: meta.hex,
+          borderWidth: 1,
+          titleColor: meta.hex,
+          titleFont: { size: 11, weight: '600' },
+          bodyColor: '#cdd4e0',
+          padding: 10,
+          cornerRadius: 8,
+          callbacks: {
+            label: ({ parsed }) => `  ${parsed.y.toFixed(1)} ${meta.unit}`
+          }
+        }
+      },
+      scales: {
+        x: {
+          grid: { color: 'rgba(255,255,255,.04)' },
+          border: { color: 'rgba(255,255,255,.06)' },
+          ticks: {
+            color: '#4a5a72',
+            maxTicksLimit: 10,
+            maxRotation: 0,
+            autoSkip: true,
+            font: { size: 10 }
+          }
+        },
+        y: {
+          grid: { color: 'rgba(255,255,255,.04)' },
+          border: { color: 'rgba(255,255,255,.06)' },
+          ticks: {
+            color: '#5a6a82',
+            font: { size: 10 },
+            callback: v => `${v} ${meta.unit}`
+          }
+        }
+      },
+      animation: { duration: 550, easing: 'easeInOutCubic' }
+    }
+  });
+}
+
+// ─── HELPERS ──────────────────────────────────────────────────────────────────
+function setLoading(on) {
+  document.getElementById('loading').classList.toggle('show', on);
+}
+
+function fmtCoord(val, pos, neg) {
+  return `${Math.abs(val).toFixed(4)}° ${val >= 0 ? pos : neg}`;
+}
+
+// Format Open-Meteo time strings like "2026-02-28T14:00" without timezone ambiguity
+const DAYS   = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+
+function formatTimeStr(isoStr) {
+  const [datePart, timePart] = isoStr.split('T');
+  const [y, m, d]  = datePart.split('-').map(Number);
+  const [hr]       = timePart.split(':').map(Number);
+  const dayName    = DAYS[new Date(y, m - 1, d).getDay()];
+  const hrStr      = String(hr).padStart(2, '0');
+  return `${dayName} ${d} ${MONTHS[m-1]} ${hrStr}:00`;
+}
+
+// ─── EVENT LISTENERS ──────────────────────────────────────────────────────────
+document.getElementById('var-tabs').addEventListener('click', e => {
+  const btn = e.target.closest('.tab');
+  if (!btn) return;
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  btn.classList.add('active');
+  currentVar = btn.dataset.var;
+  if (weatherData) renderChart();
+});
+
+document.getElementById('btn-close').addEventListener('click', () => {
+  document.getElementById('chart-panel').classList.remove('show');
+});
+
+document.getElementById('panel-handle').addEventListener('click', () => {
+  document.getElementById('chart-panel').classList.toggle('show');
+});
+
+// ─── BOOT ─────────────────────────────────────────────────────────────────────
+initMap();
+</script>
+</body>
+</html>
